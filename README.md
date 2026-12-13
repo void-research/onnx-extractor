@@ -1,22 +1,22 @@
 # onnx-extractor
 
-A minimal ONNX model loader designed for extracting weights, tensor data, operations, and graph structure. Built for zero-copy access with memory mapping (`mmap`) and lazy external data support.
+A minimal ONNX model loader for extracting weights, tensor data, operations, and graph structure. Uses file offset-based tensor streaming and lazy external data loading.
 
 ## Model Loading
 
 ```rust
 use onnx_extractor::Model;
 
-// Load from file (uses mmap)
+// Load from file
 let model = Model::load_from_file("model.onnx")?;
 
-// Load from bytes (e.g. Vec<u8>, Bytes, &'static [u8])
+// Load from bytes (e.g. &[u8], Vec<u8>, &'static [u8])
 let bytes = std::fs::read("model.onnx")?;
-let model = Model::load_from_bytes(bytes)?;
+let model = Model::load_from_bytes(&bytes)?;
 
 // Load from bytes with a directory path for external data files
 let bytes = std::fs::read("path/to/model.onnx")?;
-let model = Model::load_from_bytes_with_path(bytes, "path/to")?;
+let model = Model::load_from_bytes_with_path(&bytes, "path/to")?;
 ```
 
 ## Model and Graph Functions
@@ -31,9 +31,12 @@ println!("{}", model);
 let opset = model.default_opset_version(); // Option<i64>
 let metadata = model.metadata(); // &HashMap<String, String>
 let ir_ver = model.ir_version(); // i64
+let functions = model.functions(); // &[Function]
+let training = model.training_info(); // &[TrainingInfo]
+let configs = model.configurations(); // &[DeviceConfiguration]
 
 // Graph access
-let graph = model.graph();
+let graph = model.graph(); // &Graph
 
 // Tensor access
 let tensor = graph.tensors().get("input_name"); // Option<&Tensor>
@@ -51,7 +54,7 @@ let op_counts = graph.count_operations_by_type(); // HashMap<&str, usize>
 // Topological order
 let topo_order = graph.topological_order()?; // Vec<&Operation>
 
-// Extracting a tensor (moves out of graph so data can outlive it)
+// Extracting a tensor (moves out of graph so it can outlive the model)
 // (Note: `model` must be declared as `mut model`)
 let owned_tensor = model.graph_mut().tensors_mut().remove("weight"); // Option<Tensor>
 ```
@@ -59,7 +62,7 @@ let owned_tensor = model.graph_mut().tensors_mut().remove("weight"); // Option<T
 ## Tensor Functions
 
 ```rust
-use onnx_extractor::TensorDataRef;
+use onnx_extractor::TensorData;
 
 let tensor = model.graph().tensors().get("weight").unwrap();
 
@@ -68,66 +71,68 @@ println!("Name: {:?}", tensor.name());
 println!("Shape: {:?}", tensor.shape());
 println!("Data type: {:?}", tensor.data_type());
 
-// Check if tensor contains data (does not trigger external file loading or mmap)
+// Check if tensor contains data (does not open files or read weight bytes)
 let has_data = tensor.has_data(); // bool
 
-// Borrow tensor data
-let data_ref = tensor.data()?; // TensorDataRef<'_>
-println!("Data size: {} bytes", data_ref.len());
+// Load tensor data on demand (freed as soon as `data` is dropped)
+let data = tensor.data()?; // TensorData
+println!("Data size: {} bytes", data.len());
 
 // Get data as contiguous byte slice
-// Returns Some(&[u8]) for Raw and Numeric variants; returns None for Strings as they are not contiguous in memory
-if let Some(bytes) = data_ref.as_slice() {
+// Returns Some(&[u8]) for Raw and Numeric variants; returns None for Strings
+if let Some(bytes) = data.as_slice() {
     println!("Byte slice length: {}", bytes.len());
 }
 
 // Access string elements for String tensors
-if let Some(strings) = data_ref.strings() {
+if let TensorData::Strings(strings) = &data {
     for s in strings {
         println!("String element: {:?}", s);
     }
 }
 
 // Access Raw data
-if let TensorDataRef::Raw(bytes) = &data_ref {
+if let TensorData::Raw(bytes) = &data {
     println!("Bytes length: {}", bytes.len());
 }
 
-// Consume tensor and get owned data
-// This allows the data to outlive the model itself
+// Consume tensor and get owned data (avoids cloning in-memory tensors)
 // (Note: `model` must be declared as `mut model`)
 if let Some(owned_tensor) = model.graph_mut().tensors_mut().remove("weight") {
     let owned_data = owned_tensor.into_data()?; // TensorData
 }
 ```
 
-### Tensor Data Enums
+### Streaming Tensor Data
 
-The `data()` method returns a `TensorDataRef` which borrows from the model:
+To read directly into a fixed-size buffer (such as a GPU staging buffer) without loading a whole tensor into RAM at once:
 
 ```rust
-pub enum TensorDataRef<'a> {
-    /// Contiguous buffer (mmap-backed or loaded)
-    Raw(Bytes),
-    /// String tensor elements (shared Bytes)
-    Strings(&'a [Bytes]),
-    /// Typed numeric data
-    F32(&'a [f32]),
-    F64(&'a [f64]),
-    I32(&'a [i32]),
-    I64(&'a [i64]),
-    U64(&'a [u64]),
+let total = tensor.byte_len()?; // u64, does not read weight bytes
+let mut buf = vec![0u8; 16 * 1024 * 1024];
+let mut offset = 0;
+
+while offset < total {
+    let chunk = (total - offset).min(buf.len() as u64) as usize;
+    tensor.read_range(offset, &mut buf[..chunk])?;
+    offset += chunk as u64;
 }
+
+// Or read the full tensor directly into an exact-sized buffer
+let mut full = vec![0u8; total as usize];
+tensor.read_into(&mut full)?;
 ```
 
-The `into_data()` method returns an owned `TensorData` (using Bytes or Vec storage from the protobuf):
+### Tensor Data Enum
+
+Both `data()` and `into_data()` return an owned `TensorData`:
 
 ```rust
 pub enum TensorData {
-    /// Contiguous buffer (mmap-backed or loaded)
-    Raw(Bytes),
-    /// String tensor elements (shared Bytes)
-    Strings(Vec<Bytes>),
+    /// Contiguous raw bytes
+    Raw(Vec<u8>),
+    /// String tensor elements
+    Strings(Vec<Vec<u8>>),
     /// Typed numeric data
     F32(Vec<f32>),
     F64(Vec<f64>),
@@ -140,6 +145,8 @@ pub enum TensorData {
 ## Operation Functions
 
 ```rust
+use onnx_extractor::AttributeValue;
+
 let op = model.graph().get_operation("conv1").unwrap();
 
 // Basic info
@@ -149,18 +156,25 @@ println!("Outputs: {:?}", op.outputs());
 
 // Attribute access
 let attributes = op.attributes();
-if let Some(attr) = attributes.get("kernel_shape") {
-    let kernel_size = attr.as_ints(); // Option<&[i64]>
+if let Some(AttributeValue::Ints(kernel_size)) = attributes.get("kernel_shape") {
+    println!("Kernel shape: {:?}", kernel_size);
 }
 
-let stride = attributes.get("stride").and_then(|a| a.as_int()); // Option<i64>
-let activation = attributes.get("activation").and_then(|a| a.as_string()); // Option<&Bytes>
-// Or for validated UTF-8:
-let activation_str = attributes.get("activation").and_then(|a| a.as_string_validated().ok()); // Option<&str>
+if let Some(AttributeValue::Int(stride)) = attributes.get("stride") {
+    println!("Stride: {}", stride);
+}
+
+// String attributes (raw bytes or validated UTF-8)
+if let Some(AttributeValue::String(activation)) = attributes.get("activation") {
+    println!("Activation bytes: {:?}", activation);
+}
+let activation_str = attributes
+    .get("activation")
+    .and_then(|a| a.as_string_validated().ok()); // Option<&str>
 
 // Subgraph access (Control Flow subgraphs)
-if let Some(subgraph) = attributes.get("then_branch").and_then(|a| a.as_graph()) {
-    println!("Subgraph name: {:?}", subgraph.graph_name());
+if let Some(AttributeValue::Graph(subgraph)) = attributes.get("then_branch") {
+    println!("Subgraph name: {:?}", subgraph.name());
 }
 ```
 
@@ -187,29 +201,23 @@ let is_int = tensor.data_type().is_integer();
 
 ## External Data Support
 
-ONNX models can store large tensor data in external files. This crate supports lazy loading of external data with automatic caching:
+ONNX models can store large tensor data in external files. External files are resolved relative to the model directory and read on demand using the same offset-based API as embedded weights:
 
 ```rust
 // Load model with external data files
 let model = Model::load_from_file("large_model.onnx")?;
 
-// External data files (e.g., "large_model.onnx.data") are automatically discovered
-// from the model directory and loaded lazily when tensor data is accessed
-
 let tensor = model.graph().tensors().get("large_weight").unwrap();
 
-// Data is loaded from external file on first access and cached for subsequent use
+// Read on demand (or stream in chunks with `read_range`)
 let data = tensor.data()?;
 println!("Loaded {} bytes from external file", data.len());
-
-// Multiple tensors can share the same external file efficiently
-// The file is only loaded once and cached
 ```
 
 ### External Data Features
 
-- **Lazy Loading**: External files are only loaded when tensor data is accessed
-- **Shared Caching**: Multiple tensors sharing the same external file benefit from caching
+- **Lazy Loading**: External files are only opened when tensor data is accessed
+- **Shared File Handles**: Multiple tensors referencing the same external file reuse a single open handle without keeping the file in memory
 - **Offset & Length**: Supports reading specific ranges from large external files
 
 ## About the protobuf (`onnx.proto`)

@@ -25,6 +25,16 @@ pub enum Error {
         end: u64,
         file_size: u64,
     },
+    /// Requested byte range exceeds tensor data length
+    ReadOutOfBounds {
+        offset: u64,
+        len: u64,
+        data_len: u64,
+    },
+    /// Destination buffer length does not match tensor byte length
+    BufferLengthMismatch { expected: u64, actual: u64 },
+    /// Byte-range reads are not supported for non-contiguous string tensors
+    NonContiguousData,
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +63,23 @@ impl std::fmt::Display for Error {
                 f,
                 "External data range {start}..{end} exceeds file size {file_size}"
             ),
+            Error::ReadOutOfBounds {
+                offset,
+                len,
+                data_len,
+            } => write!(
+                f,
+                "Read range {offset}..{} exceeds tensor data length {data_len}",
+                offset.saturating_add(*len)
+            ),
+            Error::BufferLengthMismatch { expected, actual } => write!(
+                f,
+                "Buffer length mismatch: expected {expected} bytes, got {actual}"
+            ),
+            Error::NonContiguousData => write!(
+                f,
+                "Tensor data is not a contiguous byte buffer (e.g. STRING tensor)"
+            ),
         }
     }
 }
@@ -64,7 +91,15 @@ impl std::error::Error for Error {
             Error::Decode(e) => Some(e),
             Error::Utf8(e) => Some(e),
             Error::ParseInt(e) => Some(e),
-            _ => None,
+            Error::ExternalDataLockPoisoned
+            | Error::InvalidGraph
+            | Error::MissingField(_)
+            | Error::ExternalDataRequiresPath
+            | Error::UnsupportedAttributeType(_)
+            | Error::ExternalDataOutOfBounds { .. }
+            | Error::ReadOutOfBounds { .. }
+            | Error::BufferLengthMismatch { .. }
+            | Error::NonContiguousData => None,
         }
     }
 }

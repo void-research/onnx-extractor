@@ -1,10 +1,10 @@
 [package]
 name = "onnx-extractor"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 authors = ["PieInOblivion"]
 license = "MIT"
-description = "Minimal ONNX model loader for extracting weights, tensors, operations, and graph structure"
+description = "Minimal ONNX model loader with mmap offset-based tensor streaming and full ONNX IR support"
 repository = "https://github.com/void-research/onnx-extractor"
 keywords = ["onnx", "machine-learning", "tensor", "loader", "parser"]
 categories = ["parsing", "science"]

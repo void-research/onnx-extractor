@@ -3,22 +3,18 @@
 //! A minimal ONNX model loader for extracting weights, tensors, operations, and graph structure.
 //!
 //! This crate provides a simple interface to load ONNX models and extract:
-//! - Tensor weights & raw data (zero-copy slices, owned buffers, external files)
+//! - Tensor weights and raw data (on-demand loading, chunked streaming, and external files)
 //! - Tensor shapes, dimensions, and data types
-//! - Operations and attributes (nodes, inputs/outputs, subgraphs)
+//! - Operations, attributes, subgraphs, functions, and training info
 //! - Graph topology and execution order
 //!
-//! ## Zero-Copy Design
+//! ## On-Demand & Streaming Loading
 //!
-//! `Tensor::data()` returns a `TensorDataRef` which borrows tensor data without copying:
-//! - Raw variant uses shared ownership (`Bytes`)
-//! - Numeric variants borrow directly (`&[T]`)
-//! - Strings variant borrows elements (`&[Bytes]`)
-//!
-//! `Tensor::into_data()` returns owned `TensorData` without copying:
-//! - Raw variant returns shared ownership (`Bytes`)
-//! - Numeric variants return owned vectors (`Vec<T>`)
-//! - Strings variant returns owned vectors of shared elements (`Vec<Bytes>`)
+//! `Model::load_from_file` loads graph metadata and stores byte offsets for embedded and external
+//! tensors without keeping weight data in memory:
+//! - `Tensor::data()` and `Tensor::into_data()` load a single tensor into an owned `TensorData`
+//! - `Tensor::byte_len()`, `Tensor::read_range()`, and `Tensor::read_into()` read tensor bytes
+//!   directly into caller-provided buffers (e.g. GPU staging buffers)
 //!
 //! Endianness: Raw tensor data uses little-endian byte order as defined in the ONNX specification. Typed fields use native host representation.
 //!
@@ -41,6 +37,9 @@
 //! # Ok::<(), onnx_extractor::Error>(())
 //! ```
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 // include generated protobuf code inside a small module so we can silence
 // lints and doc warnings originating from the generated file only.
 #[allow(clippy::all, clippy::pedantic, rustdoc::all)]
@@ -48,26 +47,42 @@ mod onnx_generated {
     include!(concat!(env!("OUT_DIR"), "/onnx.rs"));
 }
 
-pub(crate) mod proto_adapter;
-pub(crate) use onnx_generated::{
-    AttributeProto, GraphProto, ModelProto, NodeProto, StringStringEntryProto, TensorProto,
-    TypeProto, attribute_proto, tensor_proto, tensor_shape_proto, type_proto,
-};
+mod external_data;
+mod file_span;
 
 pub mod attribute_value;
 pub mod data_type;
 pub mod error;
-mod external_data;
 pub mod graph;
 pub mod model;
 pub mod operation;
 pub mod tensor;
 
-pub use attribute_value::AttributeValue;
+#[derive(Clone, Copy)]
+struct LoadContext<'a> {
+    external: Option<&'a Arc<external_data::ExternalDataLoader>>,
+    file: Option<&'a file_span::FileSource>,
+}
+
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|s| !s.is_empty())
+}
+
+fn pairs_to_map(pairs: Vec<onnx_generated::StringStringEntryProto>) -> HashMap<String, String> {
+    pairs
+        .into_iter()
+        .filter_map(|p| p.key.map(|k| (k, p.value.unwrap_or_default())))
+        .collect()
+}
+
+pub use attribute_value::{AttributeType, AttributeValue};
 pub use data_type::DataType;
 pub use error::Error;
-pub use graph::Graph;
-pub use model::Model;
-pub use operation::Operation;
-pub use prost::bytes::Bytes;
-pub use tensor::{Tensor, TensorData, TensorDataRef};
+pub use graph::{Graph, TensorAnnotation, TypeInfo, ValueInfo, ValueType};
+pub use model::{DeviceConfiguration, Function, Model, TrainingInfo};
+pub use operation::{
+    NodeDeviceConfiguration, Operation, ShardedDim, ShardingSpec, SimpleShardedDim,
+};
+pub use tensor::{
+    DataLocation, DimensionValue, SparseTensor, Tensor, TensorData, TensorDimension, TensorSegment,
+};

@@ -1,30 +1,137 @@
-use prost::bytes::Bytes;
+pub use crate::onnx_generated::attribute_proto::AttributeType;
 
-use crate::{Error, Graph, Tensor};
+use std::collections::HashMap;
+
+use crate::onnx_generated::AttributeProto;
+use crate::{Error, Graph, LoadContext, SparseTensor, Tensor, TypeInfo, non_empty};
 
 /// ONNX attribute values
 #[derive(Debug)]
 pub enum AttributeValue {
+    Undefined,
     Float(f32),
     Int(i64),
-    String(Bytes),
+    String(Vec<u8>),
     Tensor(Box<Tensor>),
     Graph(Box<Graph>),
+    SparseTensor(Box<SparseTensor>),
+    TypeProto(Box<TypeInfo>),
     Floats(Vec<f32>),
     Ints(Vec<i64>),
-    Strings(Vec<Bytes>),
-    Tensors(Box<[Tensor]>),
-    Graphs(Box<[Graph]>),
+    Strings(Vec<Vec<u8>>),
+    Tensors(Vec<Tensor>),
+    Graphs(Vec<Graph>),
+    SparseTensors(Vec<SparseTensor>),
+    TypeProtos(Vec<TypeInfo>),
+    /// Reference to an attribute in the enclosing function
+    Ref {
+        attr_name: String,
+        attr_type: AttributeType,
+    },
 }
 
+pub(crate) type AttributeMaps = (HashMap<String, AttributeValue>, HashMap<String, String>);
+
 impl AttributeValue {
-    /// Get string value as raw bytes without UTF-8 validation.
-    #[must_use]
-    pub fn as_string(&self) -> Option<&Bytes> {
-        match self {
-            AttributeValue::String(s) => Some(s),
-            _ => None,
+    pub(crate) fn map_from_protos(
+        attrs: Vec<AttributeProto>,
+        ctx: LoadContext<'_>,
+    ) -> Result<AttributeMaps, Error> {
+        let mut values = HashMap::with_capacity(attrs.len());
+        let mut docs = HashMap::new();
+        for attr in attrs {
+            let (name, val, doc) = Self::from_proto(attr, ctx)?;
+            if let Some(doc) = doc {
+                docs.insert(name.clone(), doc);
+            }
+            values.insert(name, val);
         }
+        Ok((values, docs))
+    }
+
+    fn from_proto(
+        attr: AttributeProto,
+        ctx: LoadContext<'_>,
+    ) -> Result<(String, Self, Option<String>), Error> {
+        let name = non_empty(attr.name).ok_or(Error::MissingField("attribute name"))?;
+        let doc_string = non_empty(attr.doc_string);
+
+        if let Some(ref_name) = non_empty(attr.ref_attr_name) {
+            let attr_type = match attr.r#type {
+                Some(rt) => {
+                    AttributeType::try_from(rt).map_err(|_| Error::UnsupportedAttributeType(rt))?
+                }
+                None => AttributeType::Undefined,
+            };
+            return Ok((
+                name,
+                AttributeValue::Ref {
+                    attr_name: ref_name,
+                    attr_type,
+                },
+                doc_string,
+            ));
+        }
+
+        let raw_type = attr.r#type.ok_or(Error::MissingField("attribute type"))?;
+        let attr_type = AttributeType::try_from(raw_type)
+            .map_err(|_| Error::UnsupportedAttributeType(raw_type))?;
+
+        let value = match attr_type {
+            AttributeType::Undefined => AttributeValue::Undefined,
+            AttributeType::Float => AttributeValue::Float(attr.f.unwrap_or(0.0)),
+            AttributeType::Int => AttributeValue::Int(attr.i.unwrap_or(0)),
+            AttributeType::String => AttributeValue::String(attr.s.unwrap_or_default()),
+            AttributeType::Tensor => {
+                let t = attr.t.ok_or(Error::MissingField("tensor attribute data"))?;
+                AttributeValue::Tensor(Box::new(Tensor::from_proto(t, ctx)?))
+            }
+            AttributeType::Graph => {
+                let g = attr.g.ok_or(Error::MissingField("graph attribute data"))?;
+                AttributeValue::Graph(Box::new(Graph::from_proto(g, ctx)?))
+            }
+            AttributeType::SparseTensor => {
+                let st = attr
+                    .sparse_tensor
+                    .ok_or(Error::MissingField("sparse tensor attribute data"))?;
+                AttributeValue::SparseTensor(Box::new(SparseTensor::from_proto(st, ctx)?))
+            }
+            AttributeType::TypeProto => {
+                let tp = attr
+                    .tp
+                    .ok_or(Error::MissingField("type proto attribute data"))?;
+                AttributeValue::TypeProto(Box::new(TypeInfo::from_proto(tp)))
+            }
+            AttributeType::Floats => AttributeValue::Floats(attr.floats),
+            AttributeType::Ints => AttributeValue::Ints(attr.ints),
+            AttributeType::Strings => AttributeValue::Strings(attr.strings),
+            AttributeType::Tensors => AttributeValue::Tensors(
+                attr.tensors
+                    .into_iter()
+                    .map(|t| Tensor::from_proto(t, ctx))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
+            AttributeType::Graphs => AttributeValue::Graphs(
+                attr.graphs
+                    .into_iter()
+                    .map(|g| Graph::from_proto(g, ctx))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
+            AttributeType::SparseTensors => AttributeValue::SparseTensors(
+                attr.sparse_tensors
+                    .into_iter()
+                    .map(|st| SparseTensor::from_proto(st, ctx))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
+            AttributeType::TypeProtos => AttributeValue::TypeProtos(
+                attr.type_protos
+                    .into_iter()
+                    .map(TypeInfo::from_proto)
+                    .collect(),
+            ),
+        };
+
+        Ok((name, value, doc_string))
     }
 
     /// Get string value as a validated UTF-8 `&str`.
@@ -42,175 +149,22 @@ impl AttributeValue {
         }
     }
 
-    /// Extract string value as owned `Bytes`.
-    #[must_use]
-    pub fn into_string(self) -> Option<Bytes> {
-        match self {
-            AttributeValue::String(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Get string array value as raw bytes without UTF-8 validation.
-    #[must_use]
-    pub fn as_strings(&self) -> Option<&[Bytes]> {
-        match self {
-            AttributeValue::Strings(s) => Some(s),
-            _ => None,
-        }
-    }
-
     /// Get string array value as validated `&str` entries.
     ///
     /// Each `&str` borrows directly from the underlying buffer with no copy,
-    /// but the returned `Box<[&str]>` is a new allocation for the pointer array.
+    /// but the returned `Vec<&str>` is a new allocation for the pointer array.
     ///
     /// # Errors
     ///
     /// Returns [`Error::MissingField`] if the variant is not `Strings`, or [`Error::Utf8`]
     /// if any entry is not valid UTF-8.
-    pub fn as_strings_validated(&self) -> Result<Box<[&str]>, Error> {
+    pub fn as_strings_validated(&self) -> Result<Vec<&str>, Error> {
         match self {
             AttributeValue::Strings(strings) => strings
                 .iter()
                 .map(|s| Ok(std::str::from_utf8(s)?))
                 .collect(),
             _ => Err(Error::MissingField("strings attribute")),
-        }
-    }
-
-    /// Extract string array value as owned `Vec<Bytes>`.
-    #[must_use]
-    pub fn into_strings(self) -> Option<Vec<Bytes>> {
-        match self {
-            AttributeValue::Strings(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Get float value if the variant is `Float`.
-    #[must_use]
-    pub fn as_float(&self) -> Option<f32> {
-        match self {
-            AttributeValue::Float(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    /// Get integer value if the variant is `Int`.
-    #[must_use]
-    pub fn as_int(&self) -> Option<i64> {
-        match self {
-            AttributeValue::Int(i) => Some(*i),
-            _ => None,
-        }
-    }
-
-    /// Borrow float slice if the variant is `Floats`.
-    #[must_use]
-    pub fn as_floats(&self) -> Option<&[f32]> {
-        match self {
-            AttributeValue::Floats(f) => Some(f),
-            _ => None,
-        }
-    }
-
-    /// Extract float vector as owned `Vec<f32>` if the variant is `Floats`.
-    #[must_use]
-    pub fn into_floats(self) -> Option<Vec<f32>> {
-        match self {
-            AttributeValue::Floats(f) => Some(f),
-            _ => None,
-        }
-    }
-
-    /// Borrow integer slice if the variant is `Ints`.
-    #[must_use]
-    pub fn as_ints(&self) -> Option<&[i64]> {
-        match self {
-            AttributeValue::Ints(i) => Some(i),
-            _ => None,
-        }
-    }
-
-    /// Extract integer vector as owned `Vec<i64>` if the variant is `Ints`.
-    #[must_use]
-    pub fn into_ints(self) -> Option<Vec<i64>> {
-        match self {
-            AttributeValue::Ints(i) => Some(i),
-            _ => None,
-        }
-    }
-
-    /// Borrow tensor if the variant is `Tensor`.
-    #[must_use]
-    pub fn as_tensor(&self) -> Option<&Tensor> {
-        match self {
-            AttributeValue::Tensor(t) => Some(t),
-            _ => None,
-        }
-    }
-
-    /// Extract tensor as owned `Tensor` if the variant is `Tensor`.
-    #[must_use]
-    pub fn into_tensor(self) -> Option<Tensor> {
-        match self {
-            AttributeValue::Tensor(t) => Some(*t),
-            _ => None,
-        }
-    }
-
-    /// Borrow subgraph if the variant is `Graph`.
-    #[must_use]
-    pub fn as_graph(&self) -> Option<&Graph> {
-        match self {
-            AttributeValue::Graph(g) => Some(g),
-            _ => None,
-        }
-    }
-
-    /// Extract subgraph as owned `Graph` if the variant is `Graph`.
-    #[must_use]
-    pub fn into_graph(self) -> Option<Graph> {
-        match self {
-            AttributeValue::Graph(g) => Some(*g),
-            _ => None,
-        }
-    }
-
-    /// Borrow tensor slice if the variant is `Tensors`.
-    #[must_use]
-    pub fn as_tensors(&self) -> Option<&[Tensor]> {
-        match self {
-            AttributeValue::Tensors(t) => Some(t),
-            _ => None,
-        }
-    }
-
-    /// Extract tensor slice as owned `Box<[Tensor]>` if the variant is `Tensors`.
-    #[must_use]
-    pub fn into_tensors(self) -> Option<Box<[Tensor]>> {
-        match self {
-            AttributeValue::Tensors(t) => Some(t),
-            _ => None,
-        }
-    }
-
-    /// Borrow subgraph slice if the variant is `Graphs`.
-    #[must_use]
-    pub fn as_graphs(&self) -> Option<&[Graph]> {
-        match self {
-            AttributeValue::Graphs(g) => Some(g),
-            _ => None,
-        }
-    }
-
-    /// Extract subgraph slice as owned `Box<[Graph]>` if the variant is `Graphs`.
-    #[must_use]
-    pub fn into_graphs(self) -> Option<Box<[Graph]>> {
-        match self {
-            AttributeValue::Graphs(g) => Some(g),
-            _ => None,
         }
     }
 }
