@@ -448,7 +448,7 @@ fn mnist_streaming_parity_and_mmap_unmapped() {
         );
 
         let mut full = vec![0u8; expected_bytes.len()];
-        file_tensor.read_into(&mut full).unwrap();
+        file_tensor.read_range(0, &mut full).unwrap();
         assert_eq!(full, expected_bytes);
 
         let mut streamed = Vec::with_capacity(expected_bytes.len());
@@ -1341,24 +1341,11 @@ fn streaming_bounds_errors() {
             data_len: 4
         })
     ));
-    assert!(matches!(
-        t.read_into(&mut [0u8; 2]),
-        Err(Error::BufferLengthMismatch {
-            expected: 4,
-            actual: 2
-        })
-    ));
     assert!(t.read_range(4, &mut []).is_ok());
 
-    // Explicit external `length` mismatch fails before opening the backing file.
+    // Explicit external `length` can be queried without opening the backing file.
     let ext_missing = &model.graph().tensors()["ext_missing"];
-    assert!(matches!(
-        ext_missing.read_into(&mut [0u8; 8]),
-        Err(Error::BufferLengthMismatch {
-            expected: 16,
-            actual: 8
-        })
-    ));
+    assert_eq!(ext_missing.byte_len().unwrap(), 16);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

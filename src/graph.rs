@@ -1,5 +1,5 @@
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use crate::onnx_generated::{GraphProto, TypeProto, ValueInfoProto, type_proto};
 use crate::{
@@ -210,7 +210,7 @@ impl Graph {
         &mut self.tensors
     }
 
-    /// Get all operations in the graph
+    /// Get all operations in the graph (stored in topological order per the ONNX spec)
     #[must_use]
     pub fn operations(&self) -> &[Operation] {
         &self.operations
@@ -320,70 +320,6 @@ impl Graph {
     /// Get tensors with data (initialisers/weights) in this graph
     pub fn get_weight_tensors(&self) -> impl Iterator<Item = &Tensor> {
         self.tensors.values().filter(|&t| t.has_data())
-    }
-
-    /// Return operations in topological order using Kahn's algorithm.
-    ///
-    /// The returned vector contains references into `self.operations` and
-    /// represents an order such that producers appear before their consumers.
-    /// Operations are processed in FIFO order to preserve the graph's natural node ordering.
-    ///
-    /// # Errors
-    ///
-    /// If the graph contains cycles or there are unresolved dependencies,
-    /// the function returns an [`Error::InvalidGraph`].
-    pub fn topological_order(&self) -> Result<Vec<&Operation>, Error> {
-        let op_count = self.operations.len();
-
-        // map tensor name -> producer op index
-        let mut producer = HashMap::with_capacity(op_count);
-        for (idx, op) in self.operations.iter().enumerate() {
-            for output in op.outputs() {
-                if !output.is_empty() {
-                    producer.insert(output.as_str(), idx);
-                }
-            }
-        }
-
-        // build consumer lists and in-degree counts
-        let mut consumers = vec![Vec::new(); op_count];
-        let mut indegree = vec![0; op_count];
-
-        for (idx, op) in self.operations.iter().enumerate() {
-            for input in op.inputs() {
-                if !input.is_empty()
-                    && let Some(&prod_idx) = producer.get(input.as_str())
-                {
-                    indegree[idx] += 1;
-                    consumers[prod_idx].push(idx);
-                }
-            }
-        }
-
-        // start with ops that have indegree 0 in FIFO order
-        let mut queue: VecDeque<usize> = indegree
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &d)| (d == 0).then_some(idx))
-            .collect();
-
-        let mut ordered = Vec::with_capacity(op_count);
-
-        while let Some(idx) = queue.pop_front() {
-            ordered.push(&self.operations[idx]);
-            for &cidx in &consumers[idx] {
-                indegree[cidx] -= 1;
-                if indegree[cidx] == 0 {
-                    queue.push_back(cidx);
-                }
-            }
-        }
-
-        if ordered.len() == op_count {
-            Ok(ordered)
-        } else {
-            Err(Error::InvalidGraph)
-        }
     }
 
     fn format_recursive(

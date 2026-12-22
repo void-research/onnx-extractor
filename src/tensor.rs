@@ -360,7 +360,9 @@ impl Tensor {
 
     /// Byte length of this tensor's contiguous data.
     ///
-    /// Does not read tensor payload bytes from disk.
+    /// Does not read tensor payload bytes from disk. For tensors stored in legacy typed protobuf
+    /// fields (e.g. `int32_data` or `uint64_data`), this reflects the underlying protobuf
+    /// container's byte length rather than the tensor's logical element size.
     ///
     /// # Errors
     ///
@@ -380,6 +382,8 @@ impl Tensor {
     /// Read a byte range `[offset .. offset + dst.len()]` directly into `dst`.
     ///
     /// Safe to call concurrently across threads without allocating an intermediate buffer.
+    /// For tensors stored in legacy typed protobuf fields (e.g. `int32_data` or `uint64_data`),
+    /// reads the raw host-endian bytes of that container directly.
     ///
     /// # Errors
     ///
@@ -410,56 +414,12 @@ impl Tensor {
         }
     }
 
-    /// Read the entire tensor directly into `dst`.
-    ///
-    /// `dst.len()` must match [`Tensor::byte_len`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::BufferLengthMismatch`] if `dst.len()` does not match the tensor byte
-    /// length, or any error from [`Tensor::byte_len`] / [`Tensor::read_range`].
-    pub fn read_into(&self, dst: &mut [u8]) -> Result<(), Error> {
-        let actual = dst.len() as u64;
-        let expected = match &self.data {
-            TensorDataLocation::None => return Err(Error::MissingField("tensor data")),
-            TensorDataLocation::External(info) => {
-                if let Some(len) = info.length
-                    && actual != len
-                {
-                    len
-                } else {
-                    let span = info.resolve_span()?;
-                    if actual == span.len {
-                        return span.read_exact_at(0, dst);
-                    }
-                    span.len
-                }
-            }
-            TensorDataLocation::FileRaw(s) => {
-                if actual == s.len {
-                    return s.read_exact_at(0, dst);
-                }
-                s.len
-            }
-            TensorDataLocation::InMemory(d) => {
-                let src = d.as_slice().ok_or(Error::NonContiguousData)?;
-                let len = src.len() as u64;
-                if actual == len {
-                    dst.copy_from_slice(src);
-                    return Ok(());
-                }
-                len
-            }
-        };
-        Err(Error::BufferLengthMismatch { expected, actual })
-    }
-
     /// Load tensor data into an owned [`TensorData`].
     ///
     /// File-backed tensors are read from disk on demand and freed when the returned value is
     /// dropped. In-memory tensors (from [`crate::Model::load_from_bytes`] or typed protobuf
     /// fields) are cloned; use [`Tensor::into_data`] to move without copying, or
-    /// [`Tensor::read_range`] / [`Tensor::read_into`] to read into an existing buffer.
+    /// [`Tensor::read_range`] to read into an existing buffer.
     ///
     /// # Errors
     ///

@@ -51,9 +51,6 @@ let conv_ops = graph.get_operations_by_type("Conv"); // Iterator<Item = &Operati
 let op_types = graph.operation_types(); // HashSet<&str>
 let op_counts = graph.count_operations_by_type(); // HashMap<&str, usize>
 
-// Topological order
-let topo_order = graph.topological_order()?; // Vec<&Operation>
-
 // Extracting a tensor (moves out of graph so it can outlive the model)
 // (Note: `model` must be declared as `mut model`)
 let owned_tensor = model.graph_mut().tensors_mut().remove("weight"); // Option<Tensor>
@@ -120,7 +117,7 @@ while offset < total {
 
 // Or read the full tensor directly into an exact-sized buffer
 let mut full = vec![0u8; total as usize];
-tensor.read_into(&mut full)?;
+tensor.read_range(0, &mut full)?;
 ```
 
 ### Tensor Data Enum

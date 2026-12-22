@@ -92,39 +92,6 @@ fn test_input_output_and_weights() {
 }
 
 #[test]
-fn test_topological_order() {
-    let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), MODEL_PATH);
-    let model = Model::load_from_file(&path).expect("Failed to load mnist model");
-
-    let ordered = model
-        .graph()
-        .topological_order()
-        .expect("topological_order should succeed");
-    // ordering should include every operation exactly once
-    assert_eq!(
-        ordered.len(),
-        model.graph().operations().len(),
-        "topological order should include all operations"
-    );
-
-    // all names in ordered should be found in the original ops
-    let orig_names: std::collections::HashSet<&str> = model
-        .graph()
-        .operations()
-        .iter()
-        .filter_map(|o| o.name())
-        .collect();
-    for op in ordered {
-        if let Some(name) = op.name() {
-            assert!(
-                orig_names.contains(name),
-                "ordered op should exist in original operations"
-            );
-        }
-    }
-}
-
-#[test]
 fn test_get_raw_data() {
     let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), MODEL_PATH);
     let model = Model::load_from_file(&path).expect("Failed to load mnist model");

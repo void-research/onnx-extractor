@@ -11,8 +11,6 @@ pub enum Error {
     ParseInt(std::num::ParseIntError),
     /// Lock poisoned error when accessing external data cache
     ExternalDataLockPoisoned,
-    /// Invalid graph structure
-    InvalidGraph,
     /// Missing required field
     MissingField(&'static str),
     /// Model contains external tensor data, but was loaded without a filesystem path
@@ -31,8 +29,6 @@ pub enum Error {
         len: u64,
         data_len: u64,
     },
-    /// Destination buffer length does not match tensor byte length
-    BufferLengthMismatch { expected: u64, actual: u64 },
     /// Byte-range reads are not supported for non-contiguous string tensors
     NonContiguousData,
 }
@@ -45,10 +41,6 @@ impl std::fmt::Display for Error {
             Error::Utf8(e) => write!(f, "UTF-8 conversion error: {e}"),
             Error::ParseInt(e) => write!(f, "Parse int error: {e}"),
             Error::ExternalDataLockPoisoned => write!(f, "Lock poisoned"),
-            Error::InvalidGraph => write!(
-                f,
-                "Invalid graph: graph has cycles or unresolved dependencies"
-            ),
             Error::MissingField(field) => write!(f, "Missing required field: {field}"),
             Error::ExternalDataRequiresPath => write!(
                 f,
@@ -72,10 +64,6 @@ impl std::fmt::Display for Error {
                 "Read range {offset}..{} exceeds tensor data length {data_len}",
                 offset.saturating_add(*len)
             ),
-            Error::BufferLengthMismatch { expected, actual } => write!(
-                f,
-                "Buffer length mismatch: expected {expected} bytes, got {actual}"
-            ),
             Error::NonContiguousData => write!(
                 f,
                 "Tensor data is not a contiguous byte buffer (e.g. STRING tensor)"
@@ -92,13 +80,11 @@ impl std::error::Error for Error {
             Error::Utf8(e) => Some(e),
             Error::ParseInt(e) => Some(e),
             Error::ExternalDataLockPoisoned
-            | Error::InvalidGraph
             | Error::MissingField(_)
             | Error::ExternalDataRequiresPath
             | Error::UnsupportedAttributeType(_)
             | Error::ExternalDataOutOfBounds { .. }
             | Error::ReadOutOfBounds { .. }
-            | Error::BufferLengthMismatch { .. }
             | Error::NonContiguousData => None,
         }
     }

@@ -6,14 +6,14 @@
 //! - Tensor weights and raw data (on-demand loading, chunked streaming, and external files)
 //! - Tensor shapes, dimensions, and data types
 //! - Operations, attributes, subgraphs, functions, and training info
-//! - Graph topology and execution order
+//! - Graph structure, inputs, outputs, and value metadata
 //!
 //! ## On-Demand & Streaming Loading
 //!
 //! `Model::load_from_file` loads graph metadata and stores byte offsets for embedded and external
 //! tensors without keeping weight data in memory:
 //! - `Tensor::data()` and `Tensor::into_data()` load a single tensor into an owned `TensorData`
-//! - `Tensor::byte_len()`, `Tensor::read_range()`, and `Tensor::read_into()` read tensor bytes
+//! - `Tensor::byte_len()` and `Tensor::read_range()` read tensor bytes
 //!   directly into caller-provided buffers (e.g. GPU staging buffers)
 //!
 //! Endianness: Raw tensor data uses little-endian byte order as defined in the ONNX specification. Typed fields use native host representation.
@@ -47,16 +47,15 @@ mod onnx_generated {
     include!(concat!(env!("OUT_DIR"), "/onnx.rs"));
 }
 
+mod attribute_value;
+mod data_type;
+mod error;
 mod external_data;
 mod file_span;
-
-pub mod attribute_value;
-pub mod data_type;
-pub mod error;
-pub mod graph;
-pub mod model;
-pub mod operation;
-pub mod tensor;
+mod graph;
+mod model;
+mod operation;
+mod tensor;
 
 #[derive(Clone, Copy)]
 struct LoadContext<'a> {
